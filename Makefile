@@ -9,7 +9,7 @@ PKG_CONFIG = pkg-config
 PREFIX    = /usr/local
 MANPREFIX = $(PREFIX)/share/man
 
-PKGS = fcft pixman-1 wayland-client xkbcommon
+PKGS = fcft pixman-1 wayland-client xkbcommon cairo
 INCS != $(PKG_CONFIG) --cflags $(PKGS)
 LIBS != $(PKG_CONFIG) --libs $(PKGS)
 

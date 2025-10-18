@@ -11,6 +11,7 @@
 #include <sys/timerfd.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
+#include <cairo/cairo.h>
 
 #define MAX(A, B)             ((A) > (B) ? (A) : (B))
 #define MIN(A, B)             ((A) < (B) ? (A) : (B))
@@ -90,6 +91,227 @@ noop()
 	/*
 	 * meow :3c
 	 */
+}
+
+static void
+draw_rounded_rect_cairo(Drwl *drw, int x, int y, int w, int h, int radius, uint32_t color)
+{
+	/* Create Cairo surface */
+	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+	cairo_t *cr = cairo_create(surface);
+	
+	/* Clear surface to transparent */
+	cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+	cairo_paint(cr);
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+	
+	/* Create rounded rectangle path */
+	if (radius > 0) {
+		/* Limit radius */
+		if (radius > w / 2) radius = w / 2;
+		if (radius > h / 2) radius = h / 2;
+		
+		/* Create rounded rectangle */
+		cairo_move_to(cr, x + radius, y);
+		cairo_line_to(cr, x + w - radius, y);
+		cairo_arc(cr, x + w - radius, y + radius, radius, -M_PI/2, 0);
+		cairo_line_to(cr, x + w, y + h - radius);
+		cairo_arc(cr, x + w - radius, y + h - radius, radius, 0, M_PI/2);
+		cairo_line_to(cr, x + radius, y + h);
+		cairo_arc(cr, x + radius, y + h - radius, radius, M_PI/2, M_PI);
+		cairo_line_to(cr, x, y + radius);
+		cairo_arc(cr, x + radius, y + radius, radius, M_PI, 3*M_PI/2);
+		cairo_close_path(cr);
+	} else {
+		cairo_rectangle(cr, x, y, w, h);
+	}
+	
+	/* Fill with color */
+	cairo_set_source_rgba(cr, 
+		((color >> 16) & 0xFF) / 255.0,
+		((color >> 8) & 0xFF) / 255.0,
+		(color & 0xFF) / 255.0,
+		((color >> 24) & 0xFF) / 255.0);
+	cairo_fill(cr);
+	
+	/* Get surface data and copy to drwl buffer */
+	unsigned char *data = cairo_image_surface_get_data(surface);
+	int stride = cairo_image_surface_get_stride(surface);
+	
+	/* Copy Cairo data to drwl buffer pixel by pixel */
+	for (int py = 0; py < h; py++) {
+		for (int px = 0; px < w; px++) {
+			unsigned char *pixel = data + py * stride + px * 4;
+			/* Check if pixel is not transparent */
+			if (pixel[3] > 0) {
+				/* Set pixel in drwl buffer with proper color */
+				drwl_setscheme(drw, colors[SchemeNorm]);
+				drwl_rect(drw, x + px, y + py, 1, 1, 1, 1);
+			}
+		}
+	}
+	
+	cairo_destroy(cr);
+	cairo_surface_destroy(surface);
+}
+
+static void
+apply_rounded_mask(Drwl *drw, int x, int y, int w, int h, int radius, uint32_t color)
+{
+	/* Create Cairo surface */
+	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+	cairo_t *cr = cairo_create(surface);
+	
+	/* Clear surface to transparent */
+	cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+	cairo_paint(cr);
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+	
+	/* Create rounded rectangle path */
+	if (radius > 0) {
+		/* Limit radius */
+		if (radius > w / 2) radius = w / 2;
+		if (radius > h / 2) radius = h / 2;
+		
+		/* Create rounded rectangle */
+		cairo_move_to(cr, x + radius, y);
+		cairo_line_to(cr, x + w - radius, y);
+		cairo_arc(cr, x + w - radius, y + radius, radius, -M_PI/2, 0);
+		cairo_line_to(cr, x + w, y + h - radius);
+		cairo_arc(cr, x + w - radius, y + h - radius, radius, 0, M_PI/2);
+		cairo_line_to(cr, x + radius, y + h);
+		cairo_arc(cr, x + radius, y + h - radius, radius, M_PI/2, M_PI);
+		cairo_line_to(cr, x, y + radius);
+		cairo_arc(cr, x + radius, y + radius, radius, M_PI, 3*M_PI/2);
+		cairo_close_path(cr);
+	} else {
+		cairo_rectangle(cr, x, y, w, h);
+	}
+	
+	/* Fill with color */
+	cairo_set_source_rgba(cr, 
+		((color >> 16) & 0xFF) / 255.0,
+		((color >> 8) & 0xFF) / 255.0,
+		(color & 0xFF) / 255.0,
+		((color >> 24) & 0xFF) / 255.0);
+	cairo_fill(cr);
+	
+	/* Get surface data and copy to drwl buffer */
+	unsigned char *data = cairo_image_surface_get_data(surface);
+	int stride = cairo_image_surface_get_stride(surface);
+	
+	/* Copy Cairo data to drwl buffer pixel by pixel, but only fill transparent areas */
+	for (int py = 0; py < h; py++) {
+		for (int px = 0; px < w; px++) {
+			unsigned char *pixel = data + py * stride + px * 4;
+			/* Only fill pixels that are outside the rounded area (transparent in Cairo) */
+			if (pixel[3] == 0) {
+				/* Fill transparent pixels with background color */
+				drwl_setscheme(drw, colors[SchemeSel]);
+				drwl_rect(drw, x + px, y + py, 1, 1, 1, 1);
+			}
+		}
+	}
+	
+	cairo_destroy(cr);
+	cairo_surface_destroy(surface);
+}
+
+static void
+draw_border_outline(Drwl *drw, int x, int y, int w, int h, int radius, int border_width, uint32_t border_color)
+{
+	if (border_width <= 0) return;
+	
+	/* Create Cairo surface for rounded border */
+	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+	cairo_t *cr = cairo_create(surface);
+	
+	/* Clear surface to transparent */
+	cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+	cairo_paint(cr);
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+	
+	/* Create rounded rectangle path for border */
+	if (radius > 0) {
+		/* Limit radius */
+		if (radius > w / 2) radius = w / 2;
+		if (radius > h / 2) radius = h / 2;
+		
+		/* Create outer rounded rectangle */
+		cairo_move_to(cr, x + radius, y);
+		cairo_line_to(cr, x + w - radius, y);
+		cairo_arc(cr, x + w - radius, y + radius, radius, -M_PI/2, 0);
+		cairo_line_to(cr, x + w, y + h - radius);
+		cairo_arc(cr, x + w - radius, y + h - radius, radius, 0, M_PI/2);
+		cairo_line_to(cr, x + radius, y + h);
+		cairo_arc(cr, x + radius, y + h - radius, radius, M_PI/2, M_PI);
+		cairo_line_to(cr, x, y + radius);
+		cairo_arc(cr, x + radius, y + radius, radius, M_PI, 3*M_PI/2);
+		cairo_close_path(cr);
+		
+		/* Create inner rounded rectangle for border effect */
+		int inner_radius = radius - border_width;
+		if (inner_radius < 0) inner_radius = 0;
+		
+		cairo_move_to(cr, x + border_width + inner_radius, y + border_width);
+		cairo_line_to(cr, x + w - border_width - inner_radius, y + border_width);
+		cairo_arc(cr, x + w - border_width - inner_radius, y + border_width + inner_radius, inner_radius, -M_PI/2, 0);
+		cairo_line_to(cr, x + w - border_width, y + h - border_width - inner_radius);
+		cairo_arc(cr, x + w - border_width - inner_radius, y + h - border_width - inner_radius, inner_radius, 0, M_PI/2);
+		cairo_line_to(cr, x + border_width + inner_radius, y + h - border_width);
+		cairo_arc(cr, x + border_width + inner_radius, y + h - border_width - inner_radius, inner_radius, M_PI/2, M_PI);
+		cairo_line_to(cr, x + border_width, y + border_width + inner_radius);
+		cairo_arc(cr, x + border_width + inner_radius, y + border_width + inner_radius, inner_radius, M_PI, 3*M_PI/2);
+		cairo_close_path(cr);
+		
+		/* Set border color */
+		cairo_set_source_rgba(cr, 
+			((border_color >> 16) & 0xFF) / 255.0,
+			((border_color >> 8) & 0xFF) / 255.0,
+			(border_color & 0xFF) / 255.0,
+			((border_color >> 24) & 0xFF) / 255.0);
+		
+		/* Fill the border area using even-odd rule */
+		cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+		cairo_fill(cr);
+	} else {
+		/* Sharp corners - draw border as rectangle */
+		cairo_rectangle(cr, x, y, w, h);
+		cairo_rectangle(cr, x + border_width, y + border_width, w - 2*border_width, h - 2*border_width);
+		cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+		
+		/* Set border color */
+		cairo_set_source_rgba(cr, 
+			((border_color >> 16) & 0xFF) / 255.0,
+			((border_color >> 8) & 0xFF) / 255.0,
+			(border_color & 0xFF) / 255.0,
+			((border_color >> 24) & 0xFF) / 255.0);
+		
+		cairo_fill(cr);
+	}
+	
+	/* Get surface data and copy to drwl buffer */
+	unsigned char *data = cairo_image_surface_get_data(surface);
+	int stride = cairo_image_surface_get_stride(surface);
+	
+	/* Copy Cairo data to drwl buffer pixel by pixel */
+	for (int py = 0; py < h; py++) {
+		for (int px = 0; px < w; px++) {
+			unsigned char *pixel = data + py * stride + px * 4;
+			/* Check if pixel is not transparent */
+			if (pixel[3] > 0) {
+				/* Create custom color scheme for border */
+				uint32_t border_colors[][2] = {
+					{ border_color, border_color }
+				};
+				drwl_setscheme(drw, border_colors[0]);
+				drwl_rect(drw, x + px, y + py, 1, 1, 1, 1);
+			}
+		}
+	}
+	
+	cairo_destroy(cr);
+	cairo_surface_destroy(surface);
 }
 
 static void
@@ -179,6 +401,10 @@ loadfonts(void)
 	bh = drw->font->height + 2;
 	lines = MAX(lines, 0);
 	mh = (lines + 1) * bh;
+	
+	/* Use fixed height if specified */
+	if (height > 0)
+		mh = height;
 	promptw = (prompt && *prompt) ? TEXTW(prompt) - lrpad / 4 : 0;
 }
 
@@ -207,16 +433,13 @@ calcoffsets(void)
 {
 	int i, n;
 
-	if (lines > 0)
-		n = lines * bh;
-	else
-		n = mw - (promptw + inputw + TEXTW("<") + TEXTW(">"));
+	n = mw - (promptw + inputw + TEXTW("<") + TEXTW(">"));
 	/* calculate which items will begin the next page and previous page */
 	for (i = 0, next = curr; next; next = next->right)
-		if ((i += (lines > 0) ? bh : textw_clamp(next->text, n)) > n)
+		if ((i += textw_clamp(next->text, n)) > n)
 			break;
 	for (i = 0, prev = curr; prev && prev->left; prev = prev->left)
-		if ((i += (lines > 0) ? bh : textw_clamp(prev->left->text, n)) > n)
+		if ((i += textw_clamp(prev->left->text, n)) > n)
 			break;
 }
 
@@ -280,6 +503,7 @@ drawmenu(void)
 	unsigned int curpos;
 	struct item *item;
 	int x = 0, y = 0, w;
+	int text_height, y_offset = 0;
 	DrwBuf *buf;
 
 	errno = 0;
@@ -287,45 +511,50 @@ drawmenu(void)
 		die(errno ? "bufpool_getbuf:" : "no buffer available");
 	drwl_setimage(drw, buf->image);
 
-	drwl_setscheme(drw, colors[SchemeNorm]);
-	drwl_rect(drw, 0, 0, mw, mh, 1, 1);
+	/* Draw background with rounded corners if radius > 0 */
+	if (border_radius > 0) {
+		draw_rounded_rect_cairo(drw, 0, 0, mw, mh, border_radius, colors[SchemeNorm][ColBg]);
+	} else {
+		drwl_setscheme(drw, colors[SchemeNorm]);
+		drwl_rect(drw, 0, 0, mw, mh, 1, 1);
+	}
 
+	/* Calculate text height and center if needed */
+	if (height > 0) {
+		text_height = bh;
+		if (text_height < mh)
+			y_offset = (mh - text_height) / 2;
+	}
+
+	/* Start with left margin */
+	x = margin_left;
+	
 	if (prompt && *prompt) {
 		drwl_setscheme(drw, colors[SchemeSel]);
-		x = drwl_text(drw, x, 0, promptw, bh, lrpad / 2, prompt, 0);
+		x = drwl_text(drw, x, y_offset, promptw, bh, lrpad / 2, prompt, 0);
 	}
 	/* draw input field */
-	w = (lines > 0 || !matches) ? mw - x : inputw;
+	w = !matches ? mw - x - margin_right : inputw;
 	drwl_setscheme(drw, colors[SchemeNorm]);
-	drwl_text(drw, x, 0, w, bh, lrpad / 2, text, 0);
+	drwl_text(drw, x, y_offset, w, bh, lrpad / 2, text, 0);
 
 	curpos = TEXTW(text) - TEXTW(&text[cursor]);
 	if ((curpos += lrpad / 2 - 1) < w) {
 		drwl_setscheme(drw, colors[SchemeNorm]);
-		drwl_rect(drw, x + curpos, (bh - drw->font->height) / 2 + 1,
+		drwl_rect(drw, x + curpos, y_offset + (bh - drw->font->height) / 2 + 1,
 			2, drw->font->height - 2, 1, 0);
 	}
 
-	if (lines > 0) {
-		/* draw vertical list */
-		for (item = curr; item != next; item = item->right)
-			drawitem(item, x, y += bh, mw - x);
-	} else if (matches) {
+	if (matches) {
 		/* draw horizontal list */
 		x += inputw;
-		w = TEXTW("<");
-		if (curr->left) {
-			drwl_setscheme(drw, colors[SchemeNorm]);
-			drwl_text(drw, x, 0, w, bh, lrpad / 2, "<", 0);
-		}
-		x += w;
 		for (item = curr; item != next; item = item->right)
-			x = drawitem(item, x, 0, textw_clamp(item->text, mw - x - TEXTW(">")));
-		if (next) {
-			w = TEXTW(">");
-			drwl_setscheme(drw, colors[SchemeNorm]);
-			drwl_text(drw, mw - w, 0, w, bh, lrpad / 2, ">", 0);
-		}
+			x = drawitem(item, x, y_offset, textw_clamp(item->text, mw - x - margin_right));
+	}
+
+	/* Draw border as final layer */
+	if (border_width > 0) {
+		draw_border_outline(drw, 0, 0, mw, mh, border_radius, border_width, border_color);
 	}
 
 	drwl_setimage(drw, NULL);
@@ -603,12 +832,10 @@ keyboard_keypress(enum wl_keyboard_key_state state, xkb_keysym_t sym)
 		break;
 	case XKB_KEY_Left:
 	case XKB_KEY_KP_Left:
-		if (cursor > 0 && (!sel || !sel->left || lines > 0)) {
+		if (cursor > 0 && (!sel || !sel->left)) {
 			cursor = nextrune(-1);
 			break;
 		}
-		if (lines > 0)
-			return;
 		/* fallthrough */
 	case XKB_KEY_Up:
 	case XKB_KEY_KP_Up:
@@ -647,8 +874,6 @@ keyboard_keypress(enum wl_keyboard_key_state state, xkb_keysym_t sym)
 			cursor = nextrune(+1);
 			break;
 		}
-		if (lines > 0)
-			return;
 		/* fallthrough */
 	case XKB_KEY_Down:
 	case XKB_KEY_KP_Down:
@@ -993,6 +1218,7 @@ setup(void)
 	zwlr_layer_surface_v1_set_anchor(layer_surface, 
 		(top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM ) |
 		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+	zwlr_layer_surface_v1_set_margin(layer_surface, margin_top, margin_right, margin_bottom, margin_left);
 	zwlr_layer_surface_v1_set_exclusive_zone(layer_surface, -1);
 	zwlr_layer_surface_v1_set_keyboard_interactivity(layer_surface, 1);
 	zwlr_layer_surface_v1_add_listener(layer_surface, &layer_surface_listener, NULL);
@@ -1003,8 +1229,10 @@ setup(void)
 static void
 usage(void)
 {
-	die("usage: mew [-beiv] [-l lines] [-p prompt] [-f font] [-o output]\n"
-	    "           [-nb color] [-nf color] [-sb color] [-sf color]");
+	die("usage: mew [-beiv] [-p prompt] [-f font] [-o output]\n"
+	    "           [-nb color] [-nf color] [-sb color] [-sf color]\n"
+	    "           [-x pos] [-y pos] [-mt margin] [-mb margin] [-ml margin] [-mr margin]\n"
+	    "           [-h height] [-br radius] [-bw width] [-bc color]");
 }
 
 int
@@ -1026,8 +1254,6 @@ main(int argc, char *argv[])
 			fstrstr = cistrstr;
 		} else if (i + 1 == argc)
 			usage();
-		else if (!strcmp(argv[i], "-l"))
-			lines = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "-o"))
 			output_name = argv[++i];
 		else if (!strcmp(argv[i], "-p"))
@@ -1042,6 +1268,26 @@ main(int argc, char *argv[])
 			parse_color(&colors[SchemeSel][ColBg], argv[++i]);
 		else if (!strcmp(argv[i], "-sf"))
 			parse_color(&colors[SchemeSel][ColFg], argv[++i]);
+		else if (!strcmp(argv[i], "-x"))
+			position_x = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-y"))
+			position_y = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-mt"))
+			margin_top = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-mb"))
+			margin_bottom = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-ml"))
+			margin_left = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-mr"))
+			margin_right = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-h"))
+			height = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-br"))
+			border_radius = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-bw"))
+			border_width = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-bc"))
+			parse_color(&border_color, argv[++i]);
 		else
 			usage();
 	}
